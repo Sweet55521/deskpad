@@ -1,0 +1,44 @@
+{
+  "case_id": "dew-morning",
+  "file": "station_dew.csv",
+  "keys": [
+    "site",
+    "measure",
+    "date"
+  ],
+  "value": "raw",
+  "unit": "u",
+  "analyte": "measure",
+  "to": {
+    "T": "°C",
+    "PM": "ug/m³",
+    "beam": "W"
+  },
+  "frost_codes": [
+    -999,
+    0
+  ],
+  "zero_frost_logged": false,
+  "air_merge": "same_air",
+  "observer_column": "observer",
+  "observer_order": [
+    "A",
+    "B"
+  ],
+  "synoptic_dates": [
+    "date"
+  ],
+  "weather_bounds": {
+    "T": [
+      -50,
+      50
+    ]
+  },
+  "output_contract": {
+    "required_fields": [
+      "table",
+      "counts",
+      "warnings"
+    ]
+  }
+}
