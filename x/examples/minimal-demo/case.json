@@ -1,0 +1,38 @@
+{
+  "case_id": "west-ridge",
+  "plot": {
+    "dataset": "ridge_flux.csv",
+    "view": "compare",
+    "abscissa": "zone",
+    "ordinate": "flux",
+    "xunit": "sector",
+    "yunit": "nmol/m2/s",
+    "whisker": "CI95",
+    "front_test": "welch",
+    "front_alpha": 0.05,
+    "column_inches": 7,
+    "air_panels": [
+      {
+        "view": "relation",
+        "abscissa": "wind",
+        "xunit": "m/s",
+        "layer": "zone",
+        "wind_fit": true
+      }
+    ]
+  },
+  "dictionary": {
+    "zone": "nominal",
+    "wind": "continuous",
+    "flux": "continuous"
+  },
+  "output_contract": {
+    "required_fields": [
+      "svg",
+      "png",
+      "pdf",
+      "caption",
+      "N"
+    ]
+  }
+}
