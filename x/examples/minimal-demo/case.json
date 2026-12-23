@@ -1,0 +1,23 @@
+{
+  "case_id": "demo-stratus-07",
+  "canvas": "template.pptx",
+  "prior": "source.pptx",
+  "output_contract": {
+    "required_fields": [
+      "product",
+      "surfaces",
+      "stratus_profile",
+      "windward_review",
+      "cloud_layers",
+      "drift_reflight"
+    ],
+    "required_files": [
+      "presentation.pptx",
+      "stratus_profile.json",
+      "windward_review.md",
+      "cloud_layers.csv",
+      "drift_reflight.py",
+      "result.json"
+    ]
+  }
+}
