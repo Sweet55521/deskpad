@@ -1,0 +1,368 @@
+import sys; sys.dont_write_bytecode = True
+import argparse, collections, colorsys, contextlib, hashlib, json, re, shutil, subprocess, tempfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+if __package__:
+    from .flight_io import load_json, run_cli, resolve_output_targets
+else:
+    from flight_io import load_json, run_cli, resolve_output_targets
+
+try:
+    from pptx import Presentation
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from pptx.oxml.ns import qn
+except ImportError:
+    Presentation = None
+
+LOCK = ("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/")
+AUTO = {"normAutofit", "spAutoFit"}
+
+
+def sealed(path):
+    with ZipFile(path) as z:
+        return {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()
+                if n.startswith(LOCK) and n.endswith((".xml", ".rels"))}
+
+
+def forbidden(path):
+    with ZipFile(path) as z:
+        return [n for n in z.namelist() if n.endswith(".xml") and any(
+            el.tag.split("}")[-1] in AUTO for el in ET.fromstring(z.read(n)).iter())]
+
+
+def archive_review(path):
+    with ZipFile(path) as z:
+        size = ET.fromstring(z.read("ppt/presentation.xml")).find("{*}sldSz")
+        deck = {"extent":[int(size.get(k)) for k in ("cx","cy")],"pages":[], "marks":sealed(path),
+                "autofit":forbidden(path)}
+        for n in sorted(z.namelist()):
+            if not re.fullmatch(r"ppt/slides/slide\d+\.xml",n):
+                continue
+            page = ET.fromstring(z.read(n))
+            lines = ["".join(t.text or "" for t in p.iterfind(".//{*}t")) for p in page.iterfind(".//{*}p")]
+            deck["pages"].append({"part":n,"text":"\n".join(lines),
+                "values":re.findall(r"[+−-]?\d+(?:[.,]\d+)*(?:[Ee][+−-]?\d+)?%?", "\n".join(lines)),
+                "charts":len(page.findall(".//{*}chart")), "tables":len(page.findall(".//{*}tbl"))})
+    return deck
+
+
+def bounds(obj):
+    v = (obj.left, obj.top, obj.width, obj.height)
+    return tuple(int(x or 0) for x in v)
+
+
+def ornaments(layout, w, h):
+    blocks = []
+    for owner in (layout.slide_master, layout):
+        for item in owner.shapes:
+            if item.is_placeholder:
+                continue
+            x, y, u, v = bounds(item)
+            if 0 < u*v < .87*w*h:
+                blocks.append((x, y, u, v))
+    return blocks
+
+
+def crosses(a, b, tolerance=0):
+    return all(min(a[i]+a[i+2], b[i]+b[i+2])-max(a[i], b[i]) > tolerance for i in (0, 1))
+
+
+def luma(rgb):
+    parts = [int(rgb[k:k+2], 16)/255 for k in (0, 2, 4)]
+    return sum(c*(p/12.92 if p <= .04045 else ((p+.055)/1.055)**2.4)
+               for p, c in zip(parts, (.2126, .7152, .0722)))
+
+
+def ratio(ink, base):
+    a, b = sorted((luma(ink), luma(base)))
+    return (b+.05)/(a+.05)
+
+
+def pigment(el, palette, default):
+    if el is None:
+        return default
+    for c in el:
+        if c.tag == qn("a:srgbClr"):
+            color = c.get("val")
+        elif c.tag == qn("a:schemeClr"):
+            color = palette[c.get("val")]
+        elif c.tag == qn("a:sysClr"):
+            color = c.get("lastClr")
+        else:
+            continue
+        rgb = [int(color[i:i+2],16)/255 for i in (0,2,4)]
+        for effect in c:
+            kind = effect.tag.split("}")[-1]
+            if kind not in ("lumMod","lumOff","tint","shade"):
+                continue
+            factor = float(effect.get("val"))/1e5
+            if kind in ("lumMod","lumOff"):
+                h,l,s = colorsys.rgb_to_hls(*rgb)
+                light = l*factor if kind=="lumMod" else l+factor
+                rgb = list(colorsys.hls_to_rgb(h,max(0,min(light,1)),s))
+            else:
+                rgb = [u*factor+(1-factor if kind=="tint" else 0) for u in rgb]
+        color = "".join(f"{round(255*v):02X}" for v in rgb)
+        alpha = c.find(qn("a:alpha"))
+        if alpha is None:
+            return color
+        if default is None:
+            return None
+        f = int(alpha.get("val"))/100000
+        return "".join("%02X" % round(int(color[i:i+2], 16)*f + int(default[i:i+2], 16)*(1-f))
+                       for i in (0, 2, 4))
+    return default
+
+
+def canvas(slide):
+    layout = slide.slide_layout
+    master = layout.slide_master
+    root = ET.fromstring(master.part.part_related_by(RT.THEME).blob)
+    colors = {p.tag.split("}")[-1]: pigment(p, {}, "FFFFFF")
+              for p in root.find(".//"+qn("a:clrScheme"))}
+    mapping = master._element.find(qn("p:clrMap"))
+    if mapping is not None:
+        colors.update({k:colors[v] for k, v in mapping.items() if v in colors})
+    base = colors.get("bg1", "FFFFFF")
+    for owner in (master, layout, slide):
+        bg = owner._element.find("./"+qn("p:cSld")+"/"+qn("p:bg"))
+        if bg is not None:
+            base = pigment(bg.find(qn("p:bgRef")), colors, base)
+            base = pigment(bg.find(".//"+qn("a:solidFill")), colors, base)
+            if bg.find(".//"+qn("a:blipFill")) is not None or bg.find(".//"+qn("a:gradFill")) is not None:
+                raise ValueError("背景色不均匀，需局部取色")
+    return base, colors
+
+
+def leaves(shapes):
+    for s in shapes:
+        if hasattr(s, "shapes"):
+            yield from leaves(s.shapes)
+        else:
+            yield s
+
+
+def layers(shapes, paper, palette):
+    cards = []
+    for s in leaves(shapes):
+        x,y,w,h = bounds(s)
+        base = next((ink for a,b,u,v,ink in reversed(cards)
+                     if a <= x+w/2 <= a+u and b <= y+h/2 <= b+v),paper)
+        pr = s._element.find(qn("p:spPr"))
+        if pr is not None and pr.find(qn("a:noFill")) is None:
+            fill = pr.find(qn("a:solidFill"))
+            if fill is None:
+                fill = s._element.find("./"+qn("p:style")+"/"+qn("a:fillRef"))
+            if fill is not None:
+                base = pigment(fill,palette,base)
+                cards.append((x,y,w,h,base))
+        yield s,base
+
+
+def strokes(s, base, palette):
+    bodies = []
+    if s.has_text_frame:
+        bodies.append((s.text_frame, None))
+    if s.has_table:
+        bodies.extend((c.text_frame, c._tc.find(qn("a:tcPr"))) for c in s.table.iter_cells())
+    for tf, pr in bodies:
+        bg = pigment(pr.find(qn("a:solidFill")) if pr is not None else None, palette, base)
+        for p in tf.paragraphs:
+            for r in p.runs:
+                if r.text.strip():
+                    yield r, bg
+
+
+def chart_fonts(s, base, palette):
+    chart = s.chart
+    ink_base = pigment(chart._element.find("./"+qn("c:spPr")+"/"+qn("a:solidFill")), palette, base)
+    if chart.has_legend:
+        yield chart.legend.font, ink_base
+    if chart.has_title and chart.chart_title.has_text_frame:
+        for p in chart.chart_title.text_frame.paragraphs:
+            yield p.font, ink_base
+            for r in p.runs:
+                yield r.font, ink_base
+    for label in ("category_axis","value_axis"):
+        try:
+            axis = getattr(chart, label)
+        except ValueError:
+            continue
+        yield axis.tick_labels.font, ink_base
+        if axis.has_title and axis.axis_title.has_text_frame:
+            for p in axis.axis_title.text_frame.paragraphs:
+                yield p.font, ink_base
+                for r in p.runs:
+                    yield r.font, ink_base
+
+
+def aspect(s):
+    w, h = s.image.size
+    return w*(1-s.crop_left-s.crop_right)/(h*(1-s.crop_top-s.crop_bottom))
+
+
+def vacant(s):
+    return s.is_placeholder and s.has_text_frame and not s.text.strip() and not s._element.xpath(".//a:fld")
+
+
+def words(page):
+    return "\n".join("".join(t.text or "" for t in p.iter(qn("a:t")))
+                     for p in page._element.iter(qn("a:p")))
+
+
+def figures(page):
+    text = words(page)
+    if page.has_notes_slide:
+        text += "\n"+words(page.notes_slide)
+    for shape in leaves(page.shapes):
+        if shape.has_chart:
+            text += "\n"+"\n".join(t.text or "" for t in shape.chart._element.iter(qn("c:v")))
+    return collections.Counter(re.findall(r"[+−-]?\d+(?:[.,]\d+)*(?:[Ee][+−-]?\d+)?%?", text))
+
+
+def linked_values(page):
+    result = []
+    for s in leaves(page.shapes):
+        if not s.has_chart:
+            continue
+        embedded = s.chart.part.chart_workbook.xlsx_part
+        cache = [(v.tag, v.text) for v in s.chart._element.iter() if v.tag in {qn("c:v"),qn("c:f")}]
+        result.append((cache, hashlib.sha256(embedded.blob).hexdigest() if embedded else None))
+    return result
+
+
+def inspect_file(skin, deck, tag, old=None):
+    faults = []
+    if sealed(skin) != sealed(deck):
+        faults.append("母版、主题或版式字节变化")
+    faults.extend("Autofit "+n for n in forbidden(deck))
+    if Presentation is None:
+        pages = archive_review(deck)["pages"]
+        if not pages or str(tag) in next((p["text"] for p in pages if p["part"].endswith("/slide1.xml")),""):
+            faults.append("无可用页或封面含案例号")
+        if old:
+            before = archive_review(old)["pages"]
+            if len(before)!=len(pages) or any(collections.Counter(a["values"])-collections.Counter(b["values"])
+                    for a,b in zip(before,pages)):
+                faults.append("原页或数值丢失")
+        return faults + ["缺少 python-pptx，已核对 XML，未检查几何"]
+    p = Presentation(deck)
+    width, height = p.slide_width, p.slide_height
+    reference = Presentation(skin)
+    if (width,height) != (reference.slide_width,reference.slide_height):
+        faults.append("画幅与目标模板不符")
+    prior = Presentation(old) if old else None
+    if not len(p.slides) or (prior and len(p.slides) != len(prior.slides)):
+        faults.append("页数异常")
+    for i, slide in enumerate(p.slides):
+        label = f"第{i+1}页 "
+        if not i and (str(tag) in words(slide) or "case_id" in words(slide).lower()):
+            faults.append(label+"案例号泄漏")
+        if prior and i < len(prior.slides):
+            lost = figures(prior.slides[i]) - figures(slide)
+            if lost:
+                faults.append(label+"数字缺失 "+str(dict(lost)))
+            if linked_values(prior.slides[i]) != linked_values(slide):
+                faults.append(label+"图表缓存、公式或内嵌工作簿变化")
+        base, palette = canvas(slide)
+        zones = ornaments(slide.slide_layout, width, height)
+        for s in slide.shapes:
+            box = bounds(s)
+            if min(box) < 0 or box[0]+box[2] > width+3 or box[1]+box[3] > height+3:
+                faults.append(label+s.name+" 出界")
+            if any(crosses(box, z) for z in zones):
+                faults.append(label+s.name+" 覆盖装饰")
+        for s,substrate in layers(slide.shapes,base,palette):
+            if vacant(s):
+                faults.append(label+"空占位符")
+            if s._element.tag == qn("p:pic") and (not s.height or abs(s.width/s.height/aspect(s)-1) > .02):
+                faults.append(label+s.name+" 图片变形")
+            for r, bg in strokes(s, substrate, palette):
+                ink = pigment(r._r.find(".//"+qn("a:solidFill")), palette, None)
+                if not ink or ratio(ink, bg) < 4.5:
+                    faults.append(label+s.name+" 对比不足")
+            if s.has_chart:
+                for font, bg in chart_fonts(s, substrate, palette):
+                    ink = pigment(font._rPr.find(qn("a:solidFill")), palette, None)
+                    if not ink or ratio(ink, bg) < 4.5:
+                        faults.append(label+s.name+" 图表对比不足")
+    return faults
+
+
+def physical(deck, work):
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            import pymupdf
+    except ImportError:
+        return ["无 PyMuPDF，未检查渲染"]
+    app = shutil.which("soffice")
+    if not app:
+        return ["无 soffice，未检查渲染"]
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work) as temp:
+        job = Path(temp).resolve()
+        subprocess.run([app, "-env:UserInstallation="+(job/"office").as_uri(), "--headless",
+                        "--convert-to", "pdf", "--outdir", str(job), str(deck.resolve())],
+                       check=True, capture_output=True, timeout=100)
+        pdf = job/(deck.stem+".pdf")
+        result = []
+        prs = Presentation(deck)
+        with pymupdf.open(pdf) as doc:
+            if len(doc) != len(prs.slides):
+                return ["渲染页数不符"]
+            for i, page in enumerate(doc):
+                sw, sh = prs.slide_width, prs.slide_height
+                slide = prs.slides[i]
+                pix = page.get_pixmap(dpi=120)
+                pix.save(work/f"screen-{i+1}.png")
+                if pix.is_unicolor:
+                    result.append(f"第{i+1}页 PDF 空白")
+                blocks = [tuple(n/(sw if k%2 == 0 else sh)*(page.rect.width if k%2 == 0 else page.rect.height)
+                                for k, n in enumerate(b)) for b in ornaments(slide.slide_layout, sw, sh)]
+                seen = []
+                for line in (ln for b in page.get_text("dict",flags=0)["blocks"] for ln in b.get("lines",[])):
+                    x,y,right,bottom = line["bbox"]
+                    box = (x, y, right-x, bottom-y)
+                    if x < -1 or y < -1 or right > page.rect.width+1 or bottom > page.rect.height+1:
+                        result.append(f"第{i+1}页 PDF 文本越界")
+                    if any(crosses(box, b, min(box[3],b[3])*.35) for b in seen) or any(crosses(box,b,2) for b in blocks):
+                        result.append(f"第{i+1}页 PDF 字块交叠或压到装饰")
+                    seen.append(box)
+                if words(slide).strip() and not seen:
+                    result.append(f"第{i+1}页 PDF 无可读文字")
+                for obj in slide.shapes:
+                    if not obj.has_text_frame or not obj.text.strip() or obj.rotation:
+                        continue
+                    x,y,w,h = bounds(obj)
+                    sx,sy = page.rect.width/sw,page.rect.height/sh
+                    rect = pymupdf.Rect(sx*x-4,sy*y-4,sx*(x+w)+4,sy*(y+h)+4)
+                    if re.sub(r"\s+","",obj.text) not in re.sub(r"\s+","",page.get_textbox(rect)):
+                        result.append(f"第{i+1}页 {obj.name} 溢框或文字未渲染")
+        shutil.copyfile(pdf, work/"projection.pdf")
+        return result
+
+
+def review_cli():
+    cli = argparse.ArgumentParser(description="从成稿回查母版、几何、对比度和旧稿数值")
+    for key in ("skin", "deck", "case"):
+        cli.add_argument(key, type=Path)
+    cli.add_argument("old", type=Path, nargs="?")
+    cli.add_argument("--project", type=Path, help="在工作目录真实渲染")
+    cmd = cli.parse_args()
+    case = load_json(cmd.case)
+    if cmd.deck.is_dir():
+        name = resolve_output_targets(case,cmd.deck,{"product":"fitted.pptx"})["product"]
+        resolved = (cmd.deck/name).resolve()
+        if cmd.deck.resolve() not in resolved.parents:
+            raise ValueError("成稿不能越出交付目录")
+        cmd.deck = resolved
+    failures = inspect_file(cmd.skin, cmd.deck, case["case_id"], cmd.old)
+    if cmd.project and Presentation:
+        failures += physical(cmd.deck, cmd.project)
+    print(json.dumps(failures, ensure_ascii=False))
+    return 2 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli(review_cli))
