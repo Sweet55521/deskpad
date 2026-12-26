@@ -1,0 +1,459 @@
+import sys; sys.dont_write_bytecode = True
+import io, json, re
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+from xml.etree import ElementTree as ET
+if __package__:
+    from . import talk_lens as audit, plume_index as plume
+    from .flight_io import air_space, publish_previews, read_text, load_json, contract, publish_guard, run_cli, auto_requested, auto_run, write_reproduction
+else:
+    import talk_lens as audit, plume_index as plume
+    from flight_io import air_space, publish_previews, read_text, load_json, contract, publish_guard, run_cli, auto_requested, auto_run, write_reproduction
+polish_and_audit_deck = audit.polish_and_audit_deck
+audit_science_coverage = audit.audit_science_coverage
+
+try:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE, XL_TICK_LABEL_POSITION
+    from pptx.enum.text import MSO_AUTO_SIZE
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from pptx.oxml.ns import qn
+    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.util import Pt
+except ImportError:
+    Presentation = None
+
+
+def tint(slide):
+    layout = slide.slide_layout
+    master = layout.slide_master
+    theme = ET.fromstring(master.part.part_related_by(RT.THEME).blob)
+    colors = {n.tag.split("}")[-1]:n[0].get("lastClr",n[0].get("val"))
+              for n in theme.find(".//"+qn("a:clrScheme"))}
+    ref = master._element.find(qn("p:clrMap"))
+    if ref is not None:
+        colors.update({a:colors[b] for a,b in ref.items() if b in colors})
+    bg = colors.get("bg1","FFFFFF")
+    for surface in (master, layout):
+        for child in surface._element.xpath("./p:cSld/p:bg/p:bgRef/*|./p:cSld/p:bg/p:bgPr/a:solidFill/*"):
+            key = child.get("val")
+            bg = colors.get(key,key)
+    parts = [int(bg[i:i+2],16)/255 for i in (0,2,4)]
+    light = sum((c/12.92 if c<=.04045 else ((c+.055)/1.055)**2.4)*w
+                for c,w in zip(parts,(.2126,.7152,.0722)))
+    return RGBColor.from_string("FFFFFF" if light<.179 else "10202E" if light>.32 else "000000")
+
+
+def paint(prs, row, img, face, seed_layout=None):
+    kind = "title" if row["role"] == "cover" else "obj"
+    layout = max(prs.slide_layouts, key=lambda x:(x._element.get("type")==kind,
+                 bool(x._element.xpath(".//p:ph[@type='title' or @type='ctrTitle']"))))
+    slide = prs.slides.add_slide(seed_layout if seed_layout is not None else layout)
+    ink = tint(slide)
+    w,h = prs.slide_width,prs.slide_height
+    def box(x,y,u,v):
+        return tuple(round(a*b) for a,b in zip((x,y,u,v),(w,h,w,h)))
+    held = slide.shapes.title
+    for s in list(slide.placeholders):
+        if s != held:
+            s._element.getparent().remove(s._element)
+    graphic = bool(img or row.get("bars") or row.get("grid") or row.get("peak_text"))
+    form = row.get("flow_shape","crosswind")
+    zones = {"thesis":(.065,.085,.87,.19), "observations":(.065,.315,.34 if graphic else .87,.46),
+             "locator":(.065,.865,.73,.085), "clock":(.812,.865,.12,.085)}
+    if form in ("cloudbank","twin_sounding"):
+        zones["observations"] = (.065,.71,.87,.135)
+    if form=="peak_reading":
+        zones["metric"] = (.445,.375,.48,.235)
+    for field, value in audit.cells(row).items():
+        if not value:
+            continue
+        rect = box(*zones[field])
+        if field == "thesis" and held is not None:
+            s = held
+            s.left,s.top,s.width,s.height = rect
+        else:
+            s = slide.shapes.add_textbox(*rect)
+        s.name = field
+        tf = s.text_frame
+        tf.word_wrap = True
+        tf.auto_size = MSO_AUTO_SIZE.NONE
+        tf.text = value
+        for p in tf.paragraphs:
+            for r in p.runs:
+                r.font.color.rgb = ink
+                r.font.size = Pt({"thesis":26,"observations":17,"clock":11,"locator":11,"metric":29}[field])
+                r.font.bold = field in ("thesis","metric")
+                if re.search("[一-龥]",r.text):
+                    r.font.name = face
+                    prop = r._r.get_or_add_rPr()
+                    ea = OxmlElement("a:ea")
+                    ea.set("typeface",face)
+                    prop.append(ea)
+    x,y,cw,ch = box(.435,.305,.50,.49) if row.get("facts") else box(.085,.305,.83,.49)
+    for j,blob in enumerate(img or []):
+        if form=="cloudbank":
+            x,y,cw,ch = box(.07,.29,.86,.395)
+        elif form=="twin_sounding":
+            x,y,cw,ch = box(.06+.46*j,.29,.42,.395)
+        obj = slide.shapes.add_picture(io.BytesIO(blob),x,y)
+        factor = min(cw/obj.width,ch/obj.height)
+        obj.width,obj.height = round(obj.width*factor),round(obj.height*factor)
+        obj.left += (cw-obj.width)//2
+        obj.top += (ch-obj.height)//2
+    if "grid" in row:
+        grid = row["grid"]
+        table = slide.shapes.add_table(len(grid),len(grid[0]),x,y,cw,ch).table
+        for i,line in enumerate(grid):
+            for j,text in enumerate(line):
+                cell = table.cell(i,j)
+                cell.text = text
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor.from_string("004F71" if not i else "EAF4F9")
+                for p in cell.text_frame.paragraphs:
+                    for r in p.runs:
+                        r.font.bold = not i
+                        r.font.size = Pt(14)
+                        r.font.color.rgb = RGBColor.from_string("FFFFFF" if not i else "10202E")
+                        if re.search("[一-龥]",r.text):
+                            r.font.name = face
+                            ea = OxmlElement("a:ea")
+                            ea.set("typeface",face)
+                            r._r.get_or_add_rPr().append(ea)
+    if "bars" in row:
+        b = row["bars"]
+        native = CategoryChartData()
+        native.categories = b["levels"]
+        native.add_series(b["unit"],b["values"])
+        chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,x,y,cw,ch,native).chart
+        chart.series[0].invert_if_negative = False
+        if min(b["values"])<0:
+            chart.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
+            for axis in chart._element.xpath(".//c:catAx | .//c:valAx"):
+                for node in axis.findall(qn("c:crossesAt")):
+                    axis.remove(node)
+                crosses = axis.find(qn("c:crosses"))
+                if crosses is None:
+                    crosses = OxmlElement("c:crosses")
+                    axis.insert(list(axis).index(axis.find(qn("c:crossAx")))+1,crosses)
+                crosses.set("val","autoZero")
+        chart.series[0].format.fill.solid()
+        chart.series[0].format.fill.fore_color.rgb = RGBColor.from_string("0072B2" if str(ink)!="FFFFFF" else "56B4E9")
+        chart.value_axis.has_title = True
+        chart.value_axis.axis_title.text_frame.text = b["unit"]
+        for axis in (chart.value_axis, chart.category_axis):
+            axis.tick_labels.font.color.rgb = ink
+            axis.tick_labels.font.size = Pt(12)
+        chart.value_axis.axis_title.text_frame.paragraphs[0].font.color.rgb = ink
+    slide.notes_slide.notes_text_frame.text = audit.cells(row)["clock"]+"\n"+plume.notes(row)
+    return slide.slide_layout.name
+
+
+def preserve(prs, deck, skin):
+    locked = {}
+    if skin:
+        with ZipFile(skin) as z:
+            locked = {k:z.read(k) for k in z.namelist() if k.startswith(audit.LOCKED) and k.endswith((".xml", ".rels"))}
+        for rel in list(prs.part.package.iter_rels()):
+            if rel.reltype == RT.THEME and str(rel.target_part.partname).lstrip("/") not in locked:
+                rel._target = prs.slide_master.part.part_related_by(RT.THEME)
+                for key in ("target_part", "target_partname", "target_ref"):
+                    rel.__dict__.pop(key,None)
+    buf = io.BytesIO()
+    prs.save(buf)
+    with ZipFile(buf) as raw, ZipFile(deck,"w",ZIP_DEFLATED) as out:
+        for k in raw.namelist():
+            content = raw.read(k)
+            if k in locked:
+                content = locked[k]
+            elif k.endswith(".xml"):
+                content = re.sub(rb'<([\w.-]+:)?(normAutofit|spAutoFit)\b[^>]*(?:/>|>\s*</(?:[\w.-]+:)?\2>)',
+                                 rb'<\1noAutofit/>',content)
+            out.writestr(k,content)
+        for k in sorted(locked.keys() - set(raw.namelist())):
+            out.writestr(k,locked[k])
+
+
+def assemble(plan, inp, out):
+    brief = audit.under(out,plan.get("briefing","briefing.md"))
+    brief.parent.mkdir(parents=True,exist_ok=True)
+    brief.write_bytes(audit.notes_book(plan).encode())
+    if not Presentation:
+        raise RuntimeError("缺少 python-pptx，已保留核对过的逐页讲稿")
+    paper = audit.under(inp, plan["paper"])
+    base = plan.get("skin") or plan.get("seed_deck")
+    prs = plume.read_skin(audit.under(inp,base) if base else None,Presentation)
+    changes = plan["_track"] = []
+    history = []
+    if plan.get("seed_deck"):
+        seed = plume.read_skin(audit.under(inp,plan["seed_deck"]),Presentation)
+        history = [(s.slide_layout.name,s.shapes.title.text if s.shapes.title is not None else "") for s in seed.slides]
+    order = prs.slides._sldIdLst
+    for item in list(order):
+        prs.part.rels.pop(item.rId)
+        order.remove(item)
+    for i,row in enumerate(plan["slides"],1):
+        requested = row.get("seed_leaf",i if i<=len(history) else None)
+        inherited = None
+        old = ""
+        if requested is not None:
+            if not 1<=requested<=len(history):
+                raise ValueError("起始稿原页号越界")
+            layout_name,old = history[requested-1]
+            inherited = next((x for x in prs.slide_layouts if x.name==layout_name),None)
+        images = [audit.crop_png(paper,dict(row,crop=row[k])) for k in ("crop","peer_crop") if k in row]
+        layout = paint(prs,row,images,plan.get("face","Noto Sans CJK SC"),inherited)
+        changes.append([i,requested or "",old,row["point"],layout,"改编" if requested else "新建"])
+    for i,(layout,title) in enumerate(history,1):
+        if not any(row[1]==i for row in changes):
+            changes.append(["",i,title,"",layout,"未选用"])
+    deck = audit.under(out,plan.get("product","talk.pptx"))
+    if deck.suffix.lower() != ".pptx":
+        raise ValueError("输出稿件必须是 PPTX")
+    deck.parent.mkdir(parents=True,exist_ok=True)
+    preserve(prs,deck,audit.under(inp,base) if base else None)
+    return deck
+
+
+def infer_plan(case,task,inbox):
+    """Infer an extractive outline from an actual paper. Never use task text as observed data."""
+    inbox = Path(inbox)
+    sources = sorted(p.relative_to(inbox).as_posix() for p in inbox.rglob("*")
+                     if p.is_file() and not p.is_symlink() and p.name.lower() not in ("task.md","readme.md"))
+    meta = dict(case)
+    for key in ("requirements","constraints","presentation"):
+        if isinstance(case.get(key),dict):
+            meta.update(case[key])
+    def select(keys, extensions, optional=False):
+        choices = [p for p in sources if Path(p).suffix.lower() in extensions and p!=meta.get("seed_deck")]
+        explicit = next((meta[k] for k in keys if isinstance(meta.get(k),str)),None)
+        if explicit:
+            name = explicit.removeprefix("/input/")
+            if name not in choices:
+                raise ValueError("缺少指定附件 "+name)
+            return name
+        named = [p for p in choices if Path(p).name in task]
+        matching = [p for p in choices if re.search(r"template|模板" if optional else r"paper|article|manuscript|论文|原文",Path(p).stem,re.I)]
+        pool = named or matching or choices
+        if not pool and optional:
+            return None
+        if len(pool)!=1:
+            raise ValueError(("模板" if optional else "论文原件")+"缺失或有多个候选，请在 case 指定 "+keys[0])
+        return pool[0]
+    paper = select(("paper","paper_path","source_pdf","article"),(".pdf",".md",".txt",".tex"))
+    skin = select(("skin","template","template_path"),(".pptx",".potx"),True)
+    if not skin and re.search(r"指定模板|必须.*?模板|use (?:the )?(?:provided |supplied )?template",task,re.I):
+        raise ValueError("任务要求模板，缺少对应 PPTX 文件")
+    plan = {"paper":paper}
+    for k in ("seed_deck","face","product","briefing","bind"):
+        if k in meta:
+            plan[k] = meta[k]
+    if skin:
+        plan["skin"] = skin
+    pages = audit.page_text(audit.under(inbox,paper))
+    if not any(s.strip() for s in pages):
+        raise ValueError("论文没有可读正文，请提供文本或完成 OCR")
+    def budget(*keys):
+        # meta 已合并 constraints，先查原始顶层，最后兼容旧版合并字段。
+        for section in (case,meta.get("output_contract"),meta.get("constraints"),meta):
+            if not isinstance(section,dict):
+                continue
+            for key in keys:
+                value = section.get(key)
+                if type(value) is int and value>0:
+                    return value*60 if key=="duration_minutes" else value
+        return None
+    count = budget("slide_count","num_slides","page_count","max_slides","slides")
+    duration = budget("seconds","duration_seconds","talk_seconds","duration_minutes")
+    if not count:
+        match = re.search(r"(\d+)\s*(?:页(?:幻灯片)?|slides?\b)",task,re.I)
+        count = int(match[1]) if match else None
+    if not duration:
+        match = re.search(r"(\d+)\s*(分钟|分(?:钟)?汇报|秒|minutes?\b|mins?\b|seconds?\b|secs?\b)",task,re.I)
+        if match:
+            duration = int(match[1])*(1 if re.match(r"秒|sec",match[2],re.I) else 60)
+        elif meta.get("duration_minutes"):
+            duration = int(float(meta["duration_minutes"])*60)
+    if isinstance(meta.get("slides"),list) and meta["slides"] and all(isinstance(r,dict) and "quote" in r for r in meta["slides"]):
+        plan.update(slides=meta["slides"],seconds=duration or sum(r["clock"] for r in meta["slides"]))
+        plan.setdefault("bind",{}).update({k:"product" for k in contract(case)[0] if k in ("pptx","deck_path","presentation","pptx_path")})
+        audit.check_outline(plan,pages,case["case_id"])
+        return plan
+    selected,seen = [],set()
+    for leaf,raw in enumerate(pages,1):
+        for line in raw.splitlines():
+            line = re.sub(r"^\s*(?:#+|[-*])\s*","",line).strip()
+            for fragment in re.split(r"(?<=[。！？；;])|(?<!\bFig)(?<!\bet al)(?<=[.!?])\s+(?=[A-Z])",line):
+                quote = audit.compact(fragment)
+                if not re.search("[a-zA-Z一-龥]",quote) or len(quote)<5 or len(quote)>270:
+                    continue
+                if str(case["case_id"]) in quote or "case_id" in quote.casefold() or re.match(r"https?://",quote):
+                    continue
+                loc = re.match(r"(?i)(?:fig(?:ure)?\.?|table|图|表)\s*[A-Z]?\d+[A-Za-z]?",quote)
+                cite = loc[0] if loc else f"p. {leaf}"
+                claim = quote[loc.end():].strip(" :.-。") if loc else quote.rstrip(".;！!。；")
+                parts = re.split(r"[,，:：]\s*",claim)
+                point = parts[0] if len(claim)>75 or len(parts)>1 else claim
+                if not 4<=len(point)<=94 or point in seen or not re.search(r"[A-Za-z一-龥]",point):
+                    continue
+                row = dict(point=point,leaf=leaf,cite=cite,quote=quote,role="result")
+                if audit.PRIOR.search(quote):
+                    owner = re.search(r"[A-Z][A-Za-z-]+\s+et al\.",quote)
+                    row.update(role="prior",credit=(owner or audit.PRIOR.search(quote))[0])
+                if audit.SKETCH.search(quote):
+                    row["role"] = "diagram"
+                if loc and paper.lower().endswith(".pdf") and re.match(r"(?i)fig|图",cite):
+                    try:
+                        audit.crop_png(inbox/paper,dict(row,crop="auto"))
+                        row["crop"] = "auto"
+                    except ValueError:
+                        pass
+                zh = bool(re.search("[一-龥]",quote))
+                facts = [v.strip() for v in parts[1:] if v.strip()] if point!=claim else []
+                if len(facts)>5 or any(len(v)>90 for v in facts):
+                    continue
+                if not facts and "crop" not in row:
+                    facts = [m[0].strip() for m in audit.QUANTITY.finditer(claim) if m[2]][:3]
+                row["facts"] = facts
+                if row["role"]=="diagram":
+                    row["speech"] = "按图说明步骤与连接，示意关系不代表实测大小。" if zh else "Trace the sequence, without interpreting the drawing as measured magnitudes."
+                elif row["role"]=="prior":
+                    row["speech"] = "先介绍原作者的比较条件，再讨论可比性。" if zh else "Attribute this comparison to the cited work and check comparability."
+                elif facts:
+                    row["speech"] = "结合原文核对单位与适用条件，避免向其他样本外推。" if zh else "Read the units and conditions together before extrapolating to other samples."
+                else:
+                    row["speech"] = "先交代原文讨论的范围，再解释下一步需要的证据。" if zh else "Define the scope of this statement and the evidence needed to interpret it."
+                row["speech"] = dict(launch="先说明材料范围。" if zh else "Locate the source and its scope.",
+                                     signal=row["speech"],
+                                     horizon="保留原始观测条件。" if zh else "Keep the stated observation limits in view.",
+                                     questions="若问可推广性，请回到样本边界。" if zh else "If asked about transferability, revisit sampling limits.")
+                selected.append(row)
+                seen.add(point)
+    if not selected:
+        raise ValueError("未找到可核验的短结论，请提供含正文的原件或明确逐页证据")
+    total = count or min(len(selected),8)
+    if total<=0 or len(selected)<total:
+        raise ValueError(f"需要 {total} 页，仅找到 {len(selected)} 条独立证据，需补充原文或逐页规划")
+    if len(selected)>total:
+        selected = [selected[i] for i in sorted(sorted(range(len(selected)),key=lambda i:
+                    (bool(selected[i].get("crop")),bool(selected[i]["facts"]),bool(re.search(r"\d",selected[i]["point"]))),reverse=True)[:total])]
+    seconds = duration if duration is not None else 40*total
+    for i,row in enumerate(selected):
+        row["clock"] = seconds//total + int(i < seconds%total)
+    plan.update(slides=selected, seconds=seconds)
+    keys,_ = contract(case)
+    plan["bind"] = {k:"product" for k in keys if k in {"pptx","presentation","presentation_path","deck","deck_path","pptx_path"}}
+    plan.update(audit.names(plan,case,inbox.parent/"output"))
+    audit.check_outline(plan,pages,case["case_id"])
+    return plan
+
+
+def refit_overflow(deck,prs,plan,inp,out,work,risks):
+    """只试调投影明确标出的文字框。不能消除问题则恢复原稿字节。"""
+    affected = {(int(n),label) for issue in risks
+                for n,label in re.findall(r"第(\d+)页 (\w+) 文本框溢出或缺字",issue)}
+    if not affected:
+        return risks,"无需试调"
+    original = deck.read_bytes()
+    improved = False
+    try:
+        for page,slide in enumerate(prs.slides,1):
+            for obj in slide.shapes:
+                if (page,obj.name) not in affected or not obj.has_text_frame:
+                    continue
+                floor = {"thesis":20,"metric":20,"observations":14}.get(obj.name,10)
+                for para in obj.text_frame.paragraphs:
+                    for run in para.runs:
+                        size = run.font.size
+                        if size and size.pt>floor:
+                            run.font.size = Pt(max(floor,size.pt-1))
+        template = plan.get("skin") or plan.get("seed_deck")
+        preserve(prs,deck,audit.under(inp,template) if template else None)
+        check = audit.disk_review(plan,inp,out)
+        with air_space() as trial:
+            mode,after = audit.projection(deck,check,trial)
+            if mode=="pdf" and not after and (trial/"proof.pdf").is_file():
+                for image in [*trial.glob("screen-*.png"),trial/"proof.pdf"]:
+                    (work/image.name).write_bytes(image.read_bytes())
+                improved = True
+                return [],"投影溢出已消除，相关文字缩小 1pt"
+    except Exception as exc:
+        return risks,"试调失败，原稿已回退："+str(exc)
+    finally:
+        if not improved:
+            deck.write_bytes(original)
+    return risks,"投影未改善，原稿已逐字节回退"
+
+
+@publish_guard
+def deliver(job, inp, work, out, wire=False):
+    if any(inp.resolve() in (p.resolve(),*p.resolve().parents) for p in (work,out)):
+        raise ValueError("禁止写入原始材料目录")
+    case = load_json(inp/"case.json")
+    keys,files = contract(case)
+    keys -= {"all_present","delivery_audit"}
+    work.mkdir(parents=True,exist_ok=True)
+    out.mkdir(parents=True,exist_ok=True)
+    receipt = dict.fromkeys(keys)
+    receipt.update(case_id=case["case_id"], status="partial", uncertainty=["尚未完成证据审查"])
+    def flush():
+        (out/"result.json").write_bytes((json.dumps(receipt,ensure_ascii=False,indent=2)+"\n").encode())
+    flush()
+    try:
+        for n in ("task.md","environment/resources.yaml"):
+            if (inp/n).is_file():
+                read_text(inp/n)
+        plan = load_json(job)
+        plan.update(audit.names(plan,case,out))
+        receipt["source_files"] = [plan[k] for k in ("paper","skin","seed_deck") if plan.get(k)]
+        index,profile = plume.station_scan(plan,inp,work,audit)
+        audit.check_outline(plan,[r["body"] for r in index["pages"]],case["case_id"])
+        receipt["evidence"] = [{k:r[k] for k in ("leaf","cite","quote","point","role","clock")} for r in plan["slides"]]
+        flush()
+        deck = assemble(plan, inp, out)
+        for filename,data in plume.itinerary(plan,index,profile,plan["_track"]).items():
+            (out/filename).write_bytes(data)
+        receipt.update(plume_links="plume_links.json",plume_brief="plume_brief.md",flight_changes="flight_changes.csv",
+                       plume_return=write_reproduction(out,"claim_stage.py",job,inp,True,"talk_lens.py","plume_return.py"))
+        receipt.update(product=deck.relative_to(out.resolve()).as_posix(), briefing=plan["briefing"], seconds=plan["seconds"],
+                       uncertainty=["成稿已保存，等待磁盘回读和渲染"])
+        flush()
+        prs = audit.disk_review(plan,inp,out)
+        receipt["view"], risks = audit.projection(deck,prs,work,wire)
+        receipt["warnings"] = []
+        if receipt["view"]=="wire":
+            receipt["warnings"].append(audit.WIRE_NOTICE)
+        else:
+            if risks:
+                risks,receipt["font_review"] = refit_overflow(deck,prs,plan,inp,out,work,risks)
+            receipt["warnings"].extend(publish_previews(work/"proof.pdf",out,case))
+        for alias, key in plan.get("bind", {}).items():
+            if alias in ("case_id", "status", "uncertainty") or key not in ("product", "briefing", "seconds", "evidence", "view"):
+                raise ValueError("合同映射无效 "+alias)
+            receipt[alias] = receipt[key]
+        risks.extend("待填字段 "+k for k in keys if receipt.get(k) is None)
+        risks.extend("缺件 "+n for n in files if not audit.under(out,n.removeprefix("/app/output/")).is_file())
+        receipt["uncertainty"] = risks
+        if not risks:
+            receipt["status"] = "completed"
+    except Exception as exc:
+        receipt["uncertainty"] = [str(exc)]
+    flush()
+    return 0 if receipt["status"] == "completed" else 2
+
+
+if __name__ == "__main__":
+    if __package__:
+        from .flight_io import entry_tools
+    else:
+        from flight_io import entry_tools
+    entry_tools(infer_plan)
+    if sys.argv[1:2]==["transect"]:
+        sys.exit(run_cli(plume.transect,audit))
+    if len(sys.argv)>1 and sys.argv[1].replace("-","_") in audit.COMMANDS:
+        sys.exit(run_cli(audit.command_tool))
+    if auto_requested():
+        sys.exit(auto_run(deliver,"talk.json",infer_plan))
+    sys.exit(run_cli(deliver,**vars(audit.options())))
