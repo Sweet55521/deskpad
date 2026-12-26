@@ -1,0 +1,24 @@
+{
+  "canvas": "target-template.pptx",
+  "sounding": "profiles.pdf",
+  "radiosonde": [
+    {
+      "airframe": "cloudbase",
+      "pressure_level": 1,
+      "core_sample": "Ozone at coastal stations",
+      "heading": "Ozone at coastal stations",
+      "thermals": []
+    },
+    {
+      "airframe": "front_pair",
+      "pressure_level": 2,
+      "core_sample": "West measured 23.70 ppb while East measured 17.40 ppb.",
+      "heading": "West had higher ozone",
+      "thermals": [
+        "West 23.70 ppb",
+        "East 17.40 ppb"
+      ],
+      "wind_note": "Compare the stations over the reported observation window."
+    }
+  ]
+}
