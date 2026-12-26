@@ -1,0 +1,38 @@
+{
+  "panels": [
+    "basin.svg",
+    "ridge.svg"
+  ],
+  "palette": {
+    "edge": "navy",
+    "node": "aliceblue",
+    "title": "#173858",
+    "accent": "#D55E00",
+    "label": "#24384A"
+  },
+  "stroke": 2,
+  "surface_albedo": "white",
+  "cloud_radius": 8,
+  "face": "Noto Sans CJK SC",
+  "sizes": {
+    "title": 22,
+    "label": 14
+  },
+  "front_lock": false,
+  "pressure_tracks": {
+    "shore.svg": {
+      "airway": "zonal",
+      "stations": {
+        "west": "West tower",
+        "mist": "Fog station"
+      },
+      "wind_links": [
+        [
+          "west",
+          "mist"
+        ]
+      ]
+    }
+  },
+  "air_returns": {}
+}
