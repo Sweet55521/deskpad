@@ -1,0 +1,48 @@
+{
+  "case_id": "station-demo",
+  "metric": "PM2.5",
+  "unit": "μg/m³",
+  "missing": [
+    "-999"
+  ],
+  "layers": [
+    {
+      "file": "demo_stations.csv",
+      "key": "site",
+      "read": "pm",
+      "group": "zone",
+      "qc": {
+        "qc": [
+          "A"
+        ]
+      }
+    },
+    {
+      "file": "mirror.sqlite",
+      "table": "readings",
+      "key": "site",
+      "read": "pm"
+    }
+  ],
+  "output_contract": {
+    "required_fields": [
+      "report",
+      "figure",
+      "readings",
+      "exclusions",
+      "metrics",
+      "station_census",
+      "reflight"
+    ]
+  },
+  "soundings": [
+    {
+      "sounding_id": "shoreline",
+      "wind_test": "crosswind_welch",
+      "airmass_order": [
+        "coast",
+        "inland"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+site,zone,pm,qc
+001,coast,0,A
+002,coast,1,A
+002,coast,1,A
+003,coast,2,A
+004,coast,3,A
+005,coast,50,A
+006,inland,4,A
+007,inland,5,A
+008,inland,6,A
+009,inland,7,A
+010,inland,9,B
+011,inland,-999,A
