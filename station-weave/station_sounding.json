@@ -1,0 +1,45 @@
+{
+  "metric": "Ozone",
+  "unit": "ppb",
+  "missing": [
+    "-999",
+    "ND"
+  ],
+  "layers": [
+    {
+      "file": "dawn.csv",
+      "key": "station_id",
+      "read": "ozone",
+      "group": "zone",
+      "qc": {
+        "qc": [
+          "A"
+        ]
+      }
+    }
+  ],
+  "soundings": [
+    {
+      "sounding_id": "maritime",
+      "wind_test": "crosswind_welch",
+      "airmass_order": [
+        "coast",
+        "inland"
+      ]
+    },
+    {
+      "sounding_id": "noon",
+      "wind_test": "twin_t",
+      "airmatch": {
+        "file": "noon.csv",
+        "key": "station_id",
+        "read": "ozone",
+        "qc": {
+          "qc": [
+            "A"
+          ]
+        }
+      }
+    }
+  ]
+}
