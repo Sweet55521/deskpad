@@ -1,0 +1,29 @@
+{
+  "case_id": "glyph-offline",
+  "task": "将对照表中的两个轴图标签改成中英双语，英文在上。",
+  "target_language": "both",
+  "output_contract": {
+    "required_fields": [
+      "figure",
+      "target_language",
+      "label_checks"
+    ],
+    "allowed_files": [
+      "field.svg",
+      "checks.json"
+    ],
+    "required_files": [
+      "field.svg",
+      "checks.json"
+    ],
+    "files": {
+      "checks.json": {
+        "type": "object",
+        "fields": [
+          "target_language",
+          "label_checks"
+        ]
+      }
+    }
+  }
+}
