@@ -1,0 +1,69 @@
+{
+  "paper": "ridge.txt",
+  "skin": "soundings.pptx",
+  "seconds": 95,
+  "slides": [
+    {
+      "point": "Ozone anomalies have opposite signs",
+      "facts": [
+        "East -3",
+        "West 7"
+      ],
+      "leaf": 1,
+      "quote": "Fig. 1 Ozone anomalies: East -3 and West 7 ppb under clear skies.",
+      "cite": "Fig. 1",
+      "role": "result",
+      "clock": 50,
+      "air_limit": "under clear skies",
+      "bars": {
+        "levels": [
+          "East",
+          "West"
+        ],
+        "values": [
+          -3,
+          7
+        ],
+        "unit": "ppb"
+      },
+      "speech": {
+        "launch": "Start with the two observing sectors.",
+        "signal": "Check the sign before comparing the magnitudes.",
+        "horizon": "The record is restricted to clear skies.",
+        "questions": "For cloudy conditions a separate sample is needed."
+      }
+    },
+    {
+      "point": "The sector contrast reaches 10 ppb",
+      "facts": [
+        "West minus East"
+      ],
+      "leaf": 1,
+      "quote": "Fig. 1 Ozone anomalies: East -3 and West 7 ppb under clear skies.",
+      "cite": "Fig. 1",
+      "role": "result",
+      "clock": 45,
+      "air_limit": "under clear skies",
+      "confidence_band": "derived",
+      "flow_shape": "peak_reading",
+      "peak_text": "10 ppb",
+      "drift_math": [
+        {
+          "rule": "west - east",
+          "readings": {
+            "east": -3,
+            "west": 7
+          },
+          "answer": 10,
+          "unit": "ppb"
+        }
+      ],
+      "speech": {
+        "launch": "Use the eastern observation as reference.",
+        "signal": "Subtract it from the western reading.",
+        "horizon": "This is a contrast within the sampled window.",
+        "questions": "A change in sign convention would reverse the ordering."
+      }
+    }
+  ]
+}

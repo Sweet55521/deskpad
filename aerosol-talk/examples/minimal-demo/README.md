@@ -1,0 +1,1 @@
+从包根运行 `python -B examples\minimal-demo\run_demo.py`。用 python-pptx 与 Pillow 临时生成论文片段、模板和两页 95 秒报告。核对晴空条件下的东西两区臭氧异常量、负值零轴、西减东的 10 ppb 差值、讲稿和独立复跑。具备 PyMuPDF 与 LibreOffice 时检查真实 PDF，缺少导出器时检查带 WIREFRAME ONLY 标识的逐页 PNG。脚本退出时清理运行产物。
