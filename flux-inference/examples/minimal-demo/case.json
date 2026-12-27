@@ -1,0 +1,13 @@
+{
+  "case_id": "demo-flux-three-classes",
+  "analysis": {
+    "measure": "ozone_flux",
+    "unit": "nmol/m2/s",
+    "route": "diagnose"
+  },
+  "output_contract": {
+    "allowed_files": ["stats.json", "report.md"],
+    "required_files": ["stats.json", "report.md"],
+    "required_fields": ["case_id", "status", "cohort", "estimates"]
+  }
+}
