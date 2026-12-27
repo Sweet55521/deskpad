@@ -1,0 +1,37 @@
+{
+  "case_id": "wind-demo",
+  "output_contract": {
+    "required_files": [
+      "basin.svg",
+      "ridge.svg",
+      "shore.svg"
+    ],
+    "required_fields": [
+      "panels",
+      "beacon_totals"
+    ]
+  },
+  "rules": {
+    "palette": {
+      "node": "aliceblue",
+      "edge": "hsl(210 65% 37%)"
+    },
+    "surface_albedo": "white",
+    "cloud_radius": 8,
+    "pressure_tracks": {
+      "shore.svg": {
+        "airway": "zonal",
+        "stations": {
+          "west": "West tower",
+          "mist": "Fog station"
+        },
+        "wind_links": [
+          [
+            "west",
+            "mist"
+          ]
+        ]
+      }
+    }
+  }
+}
